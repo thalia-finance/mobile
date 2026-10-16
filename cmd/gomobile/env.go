@@ -214,13 +214,11 @@ func envInit() (err error) {
 				sdk = "iphoneos"
 				clang, cflags, err = envClang(sdk)
 				cflags += " -miphoneos-version-min=" + buildIOSVersion
-				cflags += " -fembed-bitcode"
 			case "iossimulator":
 				goos = "ios"
 				sdk = "iphonesimulator"
 				clang, cflags, err = envClang(sdk)
 				cflags += " -mios-simulator-version-min=" + buildIOSVersion
-				cflags += " -fembed-bitcode"
 			case "maccatalyst":
 				// See the comment about maccatalyst's GOOS, build tags configuration
 				// in platformOS and platformTags.
@@ -243,7 +241,6 @@ func envInit() (err error) {
 					cflags += " -target x86_64-apple-ios" + buildIOSVersion + "-macabi"
 				case "arm64":
 					cflags += " -target arm64-apple-ios" + buildIOSVersion + "-macabi"
-					cflags += " -fembed-bitcode"
 				}
 			case "macos":
 				goos = "darwin"
@@ -251,9 +248,6 @@ func envInit() (err error) {
 				clang, cflags, err = envClang(sdk)
 				if buildMacOSVersion != "" {
 					cflags += " -mmacosx-version-min=" + buildMacOSVersion
-				}
-				if arch == "arm64" {
-					cflags += " -fembed-bitcode"
 				}
 			default:
 				panic(fmt.Errorf("unknown Apple target: %s/%s", platform, arch))

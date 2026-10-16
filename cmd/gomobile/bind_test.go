@@ -569,3 +569,26 @@ func TestLocalModuleLinker(t *testing.T) {
 		t.Error("expected an error for a conflicting link name")
 	}
 }
+
+func TestFrameworkVersion(t *testing.T) {
+	t.Setenv("SOURCE_DATE_EPOCH", "1760000000")
+	got, err := frameworkVersion()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "0.0.1760000000"; got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+
+	for _, epoch := range []string{"yesterday", "-1", "1.5"} {
+		t.Setenv("SOURCE_DATE_EPOCH", epoch)
+		if _, err := frameworkVersion(); err == nil {
+			t.Errorf("SOURCE_DATE_EPOCH=%q: expected an error", epoch)
+		}
+	}
+
+	t.Setenv("SOURCE_DATE_EPOCH", "")
+	if _, err := frameworkVersion(); err != nil {
+		t.Errorf("without SOURCE_DATE_EPOCH: %v", err)
+	}
+}

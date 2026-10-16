@@ -9,8 +9,10 @@ import (
 	"encoding/xml"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"text/template"
 	"time"
@@ -229,8 +231,11 @@ func goAppleBind(gobind string, pkgs []*packages.Package, targets []targetInfo) 
 		if err := mkdir(frameworkInfoPlistDir); err != nil {
 			return err
 		}
+		fmVersion, err := frameworkVersion()
+		if err != nil {
+			return err
+		}
 		err = writeFile(filepath.Join(frameworkInfoPlistDir, "Info.plist"), func(w io.Writer) error {
-			fmVersion := fmt.Sprintf("0.0.%d", time.Now().Unix())
 			infoFrameworkPlistlData := infoFrameworkPlistlData{
 				BundleID:       escapePlistValue(rfc1034Label(title)),
 				ExecutableName: escapePlistValue(title),
@@ -288,6 +293,22 @@ func goAppleBind(gobind string, pkgs []*packages.Package, targets []targetInfo) 
 	cmd := exec.Command("xcodebuild", xcframeworkArgs...)
 	err = runCmd(cmd)
 	return err
+}
+
+// frameworkVersion returns the CFBundleVersion of the generated frameworks.
+// It is derived from the current time, or from SOURCE_DATE_EPOCH if that is
+// set, so that reproducible builds produce identical frameworks. See
+// https://reproducible-builds.org/specs/source-date-epoch/.
+func frameworkVersion() (string, error) {
+	ts := time.Now().Unix()
+	if epoch := os.Getenv("SOURCE_DATE_EPOCH"); epoch != "" {
+		var err error
+		ts, err = strconv.ParseInt(epoch, 10, 64)
+		if err != nil || ts < 0 {
+			return "", fmt.Errorf("invalid SOURCE_DATE_EPOCH %q: must be a non-negative integer", epoch)
+		}
+	}
+	return fmt.Sprintf("0.0.%d", ts), nil
 }
 
 type frameworkLayout struct {

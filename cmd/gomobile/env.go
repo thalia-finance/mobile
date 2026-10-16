@@ -268,6 +268,10 @@ func envInit() (err error) {
 				"CGO_LDFLAGS="+cflags+" -arch "+archClang(arch),
 				"CGO_ENABLED=1",
 				"DARWIN_SDK="+sdk,
+				// Apple's ar stamps the archive symbol table with the
+				// current time and records the uid and gid of the user
+				// in every member. ZERO_AR_DATE zeroes all of them.
+				"ZERO_AR_DATE=1",
 			)
 			appleEnv[platform+"/"+arch] = env
 		}

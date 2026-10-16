@@ -201,6 +201,13 @@ func envInit() (err error) {
 		return nil
 	}
 
+	// gomobile sets the cgo flags for Apple platforms itself, which would
+	// replace the flags of the user, and cmd/go's default of -O2 -g when there
+	// are none. Keep them in front of the platform flags.
+	cgoCFlags := goEnv("CGO_CFLAGS")
+	cgoCXXFlags := goEnv("CGO_CXXFLAGS")
+	cgoLDFlags := goEnv("CGO_LDFLAGS")
+
 	appleNM = "nm"
 	appleEnv = make(map[string][]string)
 	for _, platform := range applePlatforms {
@@ -263,9 +270,9 @@ func envInit() (err error) {
 				"GOFLAGS="+"-tags="+strings.Join(platformTags(platform), ","),
 				"CC="+clang,
 				"CXX="+clang+"++",
-				"CGO_CFLAGS="+cflags+" -arch "+archClang(arch),
-				"CGO_CXXFLAGS="+cflags+" -arch "+archClang(arch),
-				"CGO_LDFLAGS="+cflags+" -arch "+archClang(arch),
+				"CGO_CFLAGS="+joinFlags(cgoCFlags, cflags, "-arch", archClang(arch)),
+				"CGO_CXXFLAGS="+joinFlags(cgoCXXFlags, cflags, "-arch", archClang(arch)),
+				"CGO_LDFLAGS="+joinFlags(cgoLDFlags, cflags, "-arch", archClang(arch)),
 				"CGO_ENABLED=1",
 				"DARWIN_SDK="+sdk,
 				// Apple's ar stamps the archive symbol table with the
@@ -278,6 +285,17 @@ func envInit() (err error) {
 	}
 
 	return nil
+}
+
+// joinFlags joins the non-empty flag lists in flags with spaces.
+func joinFlags(flags ...string) string {
+	var nonEmpty []string
+	for _, f := range flags {
+		if f != "" {
+			nonEmpty = append(nonEmpty, f)
+		}
+	}
+	return strings.Join(nonEmpty, " ")
 }
 
 // abi maps GOARCH values to Android ABI strings.

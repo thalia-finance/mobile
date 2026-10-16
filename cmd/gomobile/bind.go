@@ -12,6 +12,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -236,7 +237,9 @@ func packagesConfig(t targetInfo) *packages.Config {
 }
 
 // getModuleVersions returns a module information at the directory src.
-func getModuleVersions(targetPlatform string, targetArch string, src string) (*modfile.File, error) {
+// localDir maps the directory of a module that is not in the module cache to
+// the path the generated module refers to it by.
+func getModuleVersions(targetPlatform string, targetArch string, src string, localDir func(modPath, dir string) (string, error)) (*modfile.File, error) {
 	cmd := exec.Command("go", "list")
 	cmd.Env = append(os.Environ(), "GOOS="+platformOS(targetPlatform), "GOARCH="+targetArch)
 
@@ -252,7 +255,7 @@ func getModuleVersions(targetPlatform string, targetArch string, src string) (*m
 		return nil, nil
 	}
 
-	f, err := parseModuleVersions(bytes.NewReader(output))
+	f, err := parseModuleVersions(bytes.NewReader(output), localDir)
 	if err != nil {
 		return nil, err
 	}
@@ -273,8 +276,10 @@ func getModuleVersions(targetPlatform string, targetArch string, src string) (*m
 }
 
 // parseModuleVersions builds the module file of the generated module from the
-// JSON stream that 'go list -m -json all' writes.
-func parseModuleVersions(r io.Reader) (*modfile.File, error) {
+// JSON stream that 'go list -m -json all' writes. Local modules, the main module
+// and modules replaced by a directory, are referenced by the path localDir
+// returns for them.
+func parseModuleVersions(r io.Reader, localDir func(modPath, dir string) (string, error)) (*modfile.File, error) {
 	type Module struct {
 		Main    bool
 		Path    string
@@ -299,7 +304,11 @@ func parseModuleVersions(r io.Reader) (*modfile.File, error) {
 				p, v := mod.Replace.Path, mod.Replace.Version
 				if modfile.IsDirectoryPath(p) {
 					// replaced by a local directory
-					p = mod.Replace.Dir
+					dir, err := localDir(mod.Path, mod.Replace.Dir)
+					if err != nil {
+						return nil, err
+					}
+					p = dir
 				}
 				// The generated module requires a different set of modules than the
 				// original module does, so minimal version selection can select a
@@ -316,7 +325,11 @@ func parseModuleVersions(r io.Reader) (*modfile.File, error) {
 			} else {
 				// When the version part is empty, the module is local and mod.Dir represents the location.
 				if v := mod.Version; v == "" {
-					if err := f.AddReplace(mod.Path, mod.Version, mod.Dir, ""); err != nil {
+					dir, err := localDir(mod.Path, mod.Dir)
+					if err != nil {
+						return nil, err
+					}
+					if err := f.AddReplace(mod.Path, mod.Version, dir, ""); err != nil {
 						return nil, err
 					}
 				} else {
@@ -346,7 +359,7 @@ func writeGoMod(dir, targetPlatform, targetArch string) error {
 	}
 
 	return writeFile(filepath.Join(dir, "go.mod"), func(w io.Writer) error {
-		f, err := getModuleVersions(targetPlatform, targetArch, ".")
+		f, err := getModuleVersions(targetPlatform, targetArch, ".", localModuleLinker(dir))
 		if err != nil {
 			return err
 		}
@@ -362,6 +375,50 @@ func writeGoMod(dir, targetPlatform, targetArch string) error {
 		}
 		return nil
 	})
+}
+
+// localModulesDir is the directory, inside the generated module, that holds a
+// link to each local module the generated module depends on.
+const localModulesDir = "_gomobile_local"
+
+// localModuleLinker returns a function for parseModuleVersions that links each
+// local module into the localModulesDir directory of the generated module at
+// genDir and returns the relative path of the link.
+//
+// cmd/go records the replace directives of the main module verbatim in the
+// build information of the binary, even with -trimpath. Referring to local
+// modules by their absolute directories would leak the location of the source
+// tree into the binary and make its content depend on where it was built.
+func localModuleLinker(genDir string) func(modPath, dir string) (string, error) {
+	// Symbolic links need extra privileges on Windows. Keep the absolute
+	// directories there.
+	if goos == "windows" {
+		return func(_, dir string) (string, error) {
+			return dir, nil
+		}
+	}
+
+	linked := make(map[string]string)
+	return func(modPath, dir string) (string, error) {
+		name := strings.ReplaceAll(modPath, "/", "_")
+		if other, ok := linked[name]; ok {
+			return "", fmt.Errorf("local modules %s and %s map to the same link %s", other, modPath, name)
+		}
+		linked[name] = modPath
+
+		rel := path.Join(localModulesDir, name)
+		if !buildN {
+			link := filepath.Join(genDir, filepath.FromSlash(rel))
+			if err := os.MkdirAll(filepath.Dir(link), 0755); err != nil {
+				return "", err
+			}
+			if err := os.Symlink(dir, link); err != nil {
+				return "", err
+			}
+		}
+		// The leading ./ marks the path as a directory for cmd/go.
+		return "./" + rel, nil
+	}
 }
 
 var (

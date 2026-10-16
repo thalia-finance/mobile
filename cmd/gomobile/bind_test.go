@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -499,7 +500,7 @@ func TestParseModuleVersions(t *testing.T) {
 `
 	const want = `module gobind
 
-replace example.com/main => /src/main
+replace example.com/main => ./local/example.com/main
 
 require (
 	example.com/plain v1.2.3
@@ -507,12 +508,17 @@ require (
 	example.com/forked v1.5.0
 )
 
-replace example.com/localdep => /src/localdep
+replace example.com/localdep => ./local/example.com/localdep
 
 replace example.com/forked => example.com/fork v1.6.0
 `
 
-	f, err := parseModuleVersions(strings.NewReader(listOutput))
+	localDirs := make(map[string]string)
+	localDir := func(modPath, dir string) (string, error) {
+		localDirs[modPath] = dir
+		return "./local/" + modPath, nil
+	}
+	f, err := parseModuleVersions(strings.NewReader(listOutput), localDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -522,5 +528,44 @@ replace example.com/forked => example.com/fork v1.6.0
 	}
 	if got := string(bs); got != want {
 		t.Errorf("got:\n%s\nwant:\n%s", got, want)
+	}
+	wantDirs := map[string]string{
+		"example.com/main":     "/src/main",
+		"example.com/localdep": "/src/localdep",
+	}
+	if !reflect.DeepEqual(localDirs, wantDirs) {
+		t.Errorf("local directories: got %v, want %v", localDirs, wantDirs)
+	}
+}
+
+func TestLocalModuleLinker(t *testing.T) {
+	if goos == "windows" {
+		t.Skip("local modules are not linked on Windows")
+	}
+
+	genDir := t.TempDir()
+	modDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(modDir, "go.mod"), []byte("module example.com/a/b\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	link := localModuleLinker(genDir)
+	got, err := link("example.com/a/b", modDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The path must not depend on where the module or the generated module
+	// are located, as cmd/go records it in the build information.
+	if want := "./_gomobile_local/example.com_a_b"; got != want {
+		t.Errorf("got path %q, want %q", got, want)
+	}
+	if _, err := os.Stat(filepath.Join(genDir, got, "go.mod")); err != nil {
+		t.Errorf("module is not reachable through the link: %v", err)
+	}
+
+	// Two module paths that map to the same link name must be rejected
+	// rather than silently resolve to the wrong module.
+	if _, err := link("example.com/a_b", modDir); err == nil {
+		t.Error("expected an error for a conflicting link name")
 	}
 }

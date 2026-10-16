@@ -592,3 +592,107 @@ func TestFrameworkVersion(t *testing.T) {
 		t.Errorf("without SOURCE_DATE_EPOCH: %v", err)
 	}
 }
+
+// xcframeworkInfoPlist is the Info.plist that xcodebuild -create-xcframework
+// writes for the given AvailableLibraries entries.
+func xcframeworkInfoPlist(libs ...string) string {
+	return `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>AvailableLibraries</key>
+	<array>
+` + strings.Join(libs, "") + `	</array>
+	<key>CFBundlePackageType</key>
+	<string>XFWK</string>
+	<key>XCFrameworkFormatVersion</key>
+	<string>1.0</string>
+</dict>
+</plist>
+`
+}
+
+const (
+	xcframeworkDeviceLib = `		<dict>
+			<key>BinaryPath</key>
+			<string>Backend.framework/Backend</string>
+			<key>LibraryIdentifier</key>
+			<string>ios-arm64</string>
+			<key>LibraryPath</key>
+			<string>Backend.framework</string>
+			<key>SupportedArchitectures</key>
+			<array>
+				<string>arm64</string>
+			</array>
+			<key>SupportedPlatform</key>
+			<string>ios</string>
+		</dict>
+`
+	xcframeworkSimulatorLib = `		<dict>
+			<key>BinaryPath</key>
+			<string>Backend.framework/Backend</string>
+			<key>LibraryIdentifier</key>
+			<string>ios-arm64_x86_64-simulator</string>
+			<key>LibraryPath</key>
+			<string>Backend.framework</string>
+			<key>SupportedArchitectures</key>
+			<array>
+				<string>arm64</string>
+				<string>x86_64</string>
+			</array>
+			<key>SupportedPlatform</key>
+			<string>ios</string>
+			<key>SupportedPlatformVariant</key>
+			<string>simulator</string>
+		</dict>
+`
+	xcframeworkMacOSLib = `		<dict>
+			<key>BinaryPath</key>
+			<string>Backend.framework/Versions/A/Backend</string>
+			<key>LibraryIdentifier</key>
+			<string>macos-arm64_x86_64</string>
+			<key>LibraryPath</key>
+			<string>Backend.framework</string>
+			<key>SupportedArchitectures</key>
+			<array>
+				<string>arm64</string>
+				<string>x86_64</string>
+			</array>
+			<key>SupportedPlatform</key>
+			<string>macos</string>
+		</dict>
+`
+)
+
+func TestSortXCFrameworkLibraries(t *testing.T) {
+	want := xcframeworkInfoPlist(xcframeworkDeviceLib, xcframeworkSimulatorLib, xcframeworkMacOSLib)
+	for _, in := range []string{
+		want,
+		xcframeworkInfoPlist(xcframeworkMacOSLib, xcframeworkDeviceLib, xcframeworkSimulatorLib),
+		xcframeworkInfoPlist(xcframeworkSimulatorLib, xcframeworkMacOSLib, xcframeworkDeviceLib),
+	} {
+		got, err := sortXCFrameworkLibraries([]byte(in))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if diff, err := diff(string(got), want); err != nil {
+			t.Fatal(err)
+		} else if diff != "" {
+			t.Errorf("unexpected output:\n%s", diff)
+		}
+	}
+
+	for name, in := range map[string]string{
+		"no libraries": strings.Replace(xcframeworkInfoPlist(), "AvailableLibraries", "Libraries", 1),
+		"no identifier": xcframeworkInfoPlist(
+			xcframeworkDeviceLib,
+			strings.Replace(xcframeworkSimulatorLib, "LibraryIdentifier", "Identifier", 1),
+		),
+		"not a dict":  xcframeworkInfoPlist("\t\t<string>ios-arm64</string>\n"),
+		"invalid xml": xcframeworkInfoPlist(xcframeworkDeviceLib)[:200],
+	} {
+		if _, err := sortXCFrameworkLibraries([]byte(in)); err == nil {
+			t.Errorf("%s: expected an error", name)
+		}
+	}
+}

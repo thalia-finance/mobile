@@ -7,11 +7,13 @@ package main
 import (
 	"bytes"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"text/template"
@@ -291,8 +293,140 @@ func goAppleBind(gobind string, pkgs []*packages.Package, targets []targetInfo) 
 
 	xcframeworkArgs = append(xcframeworkArgs, "-output", buildO)
 	cmd := exec.Command("xcodebuild", xcframeworkArgs...)
-	err = runCmd(cmd)
-	return err
+	if err := runCmd(cmd); err != nil {
+		return err
+	}
+	if buildN {
+		return nil
+	}
+	return sortXCFrameworkInfoPlist(filepath.Join(buildO, "Info.plist"))
+}
+
+// sortXCFrameworkInfoPlist sorts the libraries listed in the Info.plist of an
+// XCFramework. xcodebuild -create-xcframework lists them in an order that
+// varies from run to run, even for identical inputs.
+func sortXCFrameworkInfoPlist(path string) error {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	sorted, err := sortXCFrameworkLibraries(data)
+	if err != nil {
+		return fmt.Errorf("%s: %v", path, err)
+	}
+	return os.WriteFile(path, sorted, 0644)
+}
+
+// sortXCFrameworkLibraries sorts the entries of the AvailableLibraries array in
+// the XCFramework Info.plist data by their LibraryIdentifier. It moves the
+// entries as they are and keeps everything else, so the result only differs
+// from data in the order of the entries.
+func sortXCFrameworkLibraries(data []byte) ([]byte, error) {
+	type library struct {
+		id         string
+		start, end int64
+	}
+	var libs []library
+
+	d := xml.NewDecoder(bytes.NewReader(data))
+	var (
+		depth   int
+		lastKey string
+		inArray bool
+		found   bool
+	)
+	for {
+		start := d.InputOffset()
+		tok, err := d.Token()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return nil, err
+		}
+		switch tok := tok.(type) {
+		case xml.StartElement:
+			depth++
+			switch {
+			// <plist><dict><key>, with the key at depth 3.
+			case depth == 3 && tok.Name.Local == "key":
+				var key string
+				if err := d.DecodeElement(&key, &tok); err != nil {
+					return nil, err
+				}
+				depth--
+				lastKey = key
+				continue
+			case depth == 3 && lastKey == "AvailableLibraries":
+				if tok.Name.Local != "array" {
+					return nil, fmt.Errorf("AvailableLibraries is a %s, not an array", tok.Name.Local)
+				}
+				inArray = true
+				found = true
+			case depth == 4 && inArray:
+				id, err := decodeLibraryIdentifier(d, &tok)
+				if err != nil {
+					return nil, err
+				}
+				depth--
+				libs = append(libs, library{id: id, start: start, end: d.InputOffset()})
+			}
+			if depth == 3 {
+				lastKey = ""
+			}
+		case xml.EndElement:
+			if depth == 3 {
+				inArray = false
+			}
+			depth--
+		}
+	}
+	if !found {
+		return nil, errors.New("no AvailableLibraries array")
+	}
+
+	sorted := make([]library, len(libs))
+	copy(sorted, libs)
+	sort.SliceStable(sorted, func(i, j int) bool {
+		return sorted[i].id < sorted[j].id
+	})
+
+	// Write the entries in sorted order into the slots of the original ones,
+	// keeping the text between them.
+	var out bytes.Buffer
+	var pos int64
+	for i, slot := range libs {
+		out.Write(data[pos:slot.start])
+		out.Write(data[sorted[i].start:sorted[i].end])
+		pos = slot.end
+	}
+	out.Write(data[pos:])
+	return out.Bytes(), nil
+}
+
+// decodeLibraryIdentifier decodes the AvailableLibraries entry that starts with
+// start and returns its LibraryIdentifier.
+func decodeLibraryIdentifier(d *xml.Decoder, start *xml.StartElement) (string, error) {
+	if start.Name.Local != "dict" {
+		return "", fmt.Errorf("AvailableLibraries entry is a %s, not a dict", start.Name.Local)
+	}
+	var entry struct {
+		Items []struct {
+			XMLName xml.Name
+			Value   string `xml:",chardata"`
+		} `xml:",any"`
+	}
+	if err := d.DecodeElement(&entry, start); err != nil {
+		return "", err
+	}
+	for i, item := range entry.Items {
+		if item.XMLName.Local == "key" && item.Value == "LibraryIdentifier" && i+1 < len(entry.Items) {
+			if id := entry.Items[i+1].Value; id != "" {
+				return id, nil
+			}
+		}
+	}
+	return "", errors.New("AvailableLibraries entry without a LibraryIdentifier")
 }
 
 // frameworkVersion returns the CFBundleVersion of the generated frameworks.

@@ -26,6 +26,7 @@ adb logcat GoLog:I *:S
 #include <unistd.h>
 
 #define LOG_SIZE 1024 // matches android/log.h.
+#define LOG_TAG "GoLog"
 
 struct drain_args {
 	int fd;
@@ -50,7 +51,7 @@ static void* drain_pipe(void* p) {
 		for (ssize_t i = 0; i < r; i++) {
 			if (buf[i] == '\n' || n == LOG_SIZE - 1) {
 				line[n] = 0;
-				__android_log_write(a.prio, "GoLog", line);
+				__android_log_write(a.prio, LOG_TAG, line);
 				n = 0;
 				if (buf[i] == '\n') {
 					continue;
@@ -61,12 +62,14 @@ static void* drain_pipe(void* p) {
 	}
 	if (n > 0) {
 		line[n] = 0;
-		__android_log_write(a.prio, "GoLog", line);
+		__android_log_write(a.prio, LOG_TAG, line);
 	}
 	close(a.fd);
 	return NULL;
 }
 
+// start_drain starts a detached thread that drains fd to logcat at prio.
+// It returns 0, or an errno value when the thread cannot start.
 static int start_drain(int fd, int prio) {
 	struct drain_args* a = malloc(sizeof(*a));
 	if (a == NULL) {
@@ -93,7 +96,7 @@ import (
 	"unsafe"
 )
 
-var ctag = C.CString("GoLog")
+var ctag = C.CString(C.LOG_TAG)
 
 type infoWriter struct{}
 
@@ -110,6 +113,9 @@ func (infoWriter) Write(p []byte) (n int, err error) {
 // in write forever and the process hangs instead of crashing
 // (thalia-finance/thalia-app#1654).
 func redirect(fd int, priority C.int) {
+	// Raw fds, not os.Pipe: an *os.File read end is non-blocking until Fd(),
+	// and drain_pipe stops on EAGAIN. Its finalizer also closes the fd once
+	// the *os.File is dropped, and the C thread reads this fd for good.
 	var p [2]int
 	if err := syscall.Pipe2(p[:], syscall.O_CLOEXEC); err != nil {
 		panic(err)
